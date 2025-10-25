@@ -64,7 +64,8 @@ dependencies {
     // Add the Realtime Database
     implementation("com.google.firebase:firebase-database-ktx")
     implementation("com.google.firebase:firebase-storage-ktx")
-
+    implementation("androidx.compose.material:material-icons-extended") // <-- ADD THIS LINE
     // NEW: Add WorkManager for background jobs
-    implementation("androidx.work:work-runtime-ktx:2.9.0") // Use the latest stable version
+
+    implementation("androidx.work:work-runtime-ktx:2.9.0") // Or the latest version// Use the latest stable version
 }

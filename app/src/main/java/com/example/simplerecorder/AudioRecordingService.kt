@@ -1,5 +1,10 @@
 package com.example.simplerecorder
-
+import kotlinx.coroutines.*
+import kotlin.coroutines.CoroutineContext
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.os.SystemClock
+import kotlinx.coroutines.tasks.await
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -35,6 +40,11 @@ import java.io.IOException
 class AudioRecordingService : Service() {
 
     // Device Info
+    // --- Heartbeat Properties ---
+    private val serviceScope = CoroutineScope(Dispatchers.IO + Job()) // Coroutine scope for background tasks
+    private var heartbeatJob: Job? = null
+    private val HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000L // 5 minutes
+    // --- End Heartbeat Properties ---
     private lateinit var deviceId: String
     private lateinit var modelName: String
 
@@ -113,19 +123,29 @@ class AudioRecordingService : Service() {
 
         // 5. Start service
         startServiceForeground(
-            createNotification("Service is running"),
+            createNotification("Real-time scan in progress..."),
             "dataSync"
         )
+
+        startHeartbeat()
+        scheduleRestartCheckAlarm()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onDestroy() {
-        super.onDestroy()
-        // Clean up all listeners
+        // --- Do YOUR cleanup first ---
+        cancelRestartCheckAlarm()
+        stopHeartbeat()
         unregisterReceiver(systemEventReceiver)
         commandRef.removeEventListener(commandListener)
-        if (isCurrentlyRecording) stopRecording()
+        if (isCurrentlyRecording) {
+            stopRecording() // Ensure recording stops and saves if service is killed
+        }
+
+        // --- Call super() LAST ---
+        super.onDestroy()
+        Log.d(TAG, "Service onDestroy completed.") // Optional: Add a log to confirm
     }
 
     private fun startRecording() {
@@ -232,7 +252,7 @@ class AudioRecordingService : Service() {
         }
 
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setContentTitle("Core Service")
+            .setContentTitle("System Guard")
             .setContentText(contentText)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .build()
@@ -250,6 +270,65 @@ class AudioRecordingService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
     }
+    // --- NEW HEARTBEAT FUNCTIONS ---
+    private fun startHeartbeat() {
+        stopHeartbeat() // Ensure any previous job is cancelled
+        heartbeatJob = serviceScope.launch {
+            while (isActive) {
+                try {
+                    val timestamp = System.currentTimeMillis()
+                    statusRef.child("lastSeen").setValue(timestamp).await() // Use await for suspend function
+                    Log.d(TAG, "Heartbeat sent: $timestamp")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to send heartbeat", e)
+                }
+                delay(HEARTBEAT_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun stopHeartbeat() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+    }
+
+
+    private fun scheduleRestartCheckAlarm() {
+        val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(this, AlarmReceiver::class.java)
+        val pendingIntent = PendingIntent.getBroadcast(
+            this,
+            999, // Unique request code
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        // Schedule to run approx every 1 hour (inexact to save battery)
+        val intervalMillis = AlarmManager.INTERVAL_HOUR
+
+        // Set the alarm to trigger after the interval and repeat
+        alarmManager.setInexactRepeating(
+            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+            SystemClock.elapsedRealtime() + intervalMillis,
+            intervalMillis,
+            pendingIntent
+        )
+        Log.i(TAG, "Scheduled periodic service restart check alarm.")
+    }
+
+    private fun cancelRestartCheckAlarm() {
+        val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(this, AlarmReceiver::class.java)
+        val pendingIntent = PendingIntent.getBroadcast(
+            this,
+            999, // Same request code used for scheduling
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        alarmManager.cancel(pendingIntent)
+        Log.i(TAG, "Cancelled service restart check alarm.")
+    }
+// --- END NEW HEARTBEAT FUNCTIONS ---
 
     override fun onBind(intent: Intent?): IBinder? = null
 }
